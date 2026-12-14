@@ -1,0 +1,137 @@
+# P-384 verification tests: NIST CAVP SigVer, Wycheproof and hand-made invalid
+# input. Run tests/run_tests.ps1.
+import fs
+import sys
+import time
+from p384 import ecdsa_verify, ecdsa_verify_der, ecdsa_verify_message, sig_from_der, is_valid_public_key
+from sha2 import new_hasher
+
+PASSED: list[int] = [0]
+FAILED: list[int] = [0]
+
+P_HEX: str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"
+N_HEX: str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"
+
+def check(name: str, ok: bool) -> None:
+    if ok:
+        PASSED[0] = PASSED[0] + 1
+    else:
+        FAILED[0] = FAILED[0] + 1
+        print("FAIL " + name)
+
+def nibble(o: int) -> int:
+    if o >= 48 and o <= 57:
+        return o - 48
+    if o >= 97 and o <= 102:
+        return o - 87
+    if o >= 65 and o <= 70:
+        return o - 55
+    raise ValueError("bad hex digit")
+
+def unhex(s: str) -> list[int]:
+    if len(s) % 2 != 0:
+        raise ValueError("odd hex length")
+    out: list[int] = []
+    i = 0
+    while i + 1 < len(s):
+        out.append(nibble(ord(s[i])) * 16 + nibble(ord(s[i + 1])))
+        i = i + 2
+    return out
+
+def run_file(path: str) -> None:
+    key: list[int] = []
+    count = 0
+    valid = 0
+    start = time.monotonic()
+    for text in fs.read_text(path).split("\n"):
+        line = text.replace("\r", "")
+        if len(line) == 0:
+            continue
+        f = line.split("\t")
+        if f[0] == "key":
+            key = unhex(f[1])
+            continue
+        h = new_hasher(f[1])
+        h.update(unhex(f[2]))
+        digest = h.digest()
+        want = f[4] == "1"
+        if f[0] == "der":
+            check(f[5], ecdsa_verify_der(key, digest, unhex(f[3])) == want)
+        elif f[0] == "raw":
+            check(f[5], ecdsa_verify(key, digest, unhex(f[3])) == want)
+        else:
+            check("unknown line kind " + f[0], False)
+        count = count + 1
+        if want:
+            valid = valid + 1
+    secs = time.monotonic() - start
+    print(path + ": " + str(count) + " cases (" + str(valid) + " valid, " + str(count - valid) + " invalid) in " + str(secs) + " s")
+    check("file not empty " + path, count > 0)
+
+def edge_cases() -> None:
+    key: list[int] = []
+    msg: list[int] = []
+    sig: list[int] = []
+    for text in fs.read_text("tests/vectors/nist.tsv").split("\n"):
+        f = text.replace("\r", "").split("\t")
+        if f[0] == "key":
+            key = unhex(f[1])
+        elif f[0] == "raw" and f[1] == "sha384" and f[4] == "1":
+            msg = unhex(f[2])
+            sig = unhex(f[3])
+            break
+    h = new_hasher("sha384")
+    h.update(msg)
+    d = h.digest()
+    check("edge baseline", ecdsa_verify(key, d, sig))
+    check("message helper", ecdsa_verify_message(key, msg, sig, "sha384"))
+    check("wrong hash", not ecdsa_verify_message(key, msg, sig, "sha256"))
+    zero: list[int] = [0] * 48
+    n = unhex(N_HEX)
+    r = sig[0:48]
+    s = sig[48:96]
+    check("r = 0", not ecdsa_verify(key, d, zero + s))
+    check("s = 0", not ecdsa_verify(key, d, r + zero))
+    check("r = n", not ecdsa_verify(key, d, n + s))
+    check("s = n", not ecdsa_verify(key, d, r + n))
+    check("r = s = 0", not ecdsa_verify(key, d, zero + zero))
+    check("short signature", not ecdsa_verify(key, d, sig[0:95]))
+    check("long signature", not ecdsa_verify(key, d, sig + [0]))
+    check("empty digest", not ecdsa_verify(key, [], sig))
+    check("byte out of range in digest", not ecdsa_verify(key, d[0:47] + [d[47] + 256], sig))
+    check("byte out of range in signature", not ecdsa_verify(key, d, sig[0:95] + [sig[95] + 256]))
+    check("good key valid", is_valid_public_key(key))
+    off = key[0:96] + [key[96] ^ 1]
+    check("off-curve key", not is_valid_public_key(off) and not ecdsa_verify(off, d, sig))
+    check("(0, 0) key", not is_valid_public_key([4] + zero + zero))
+    p = unhex(P_HEX)
+    check("x = p", not is_valid_public_key([4] + p + key[49:97]))
+    check("y = p", not is_valid_public_key(key[0:49] + p))
+    check("compressed form refused", not is_valid_public_key([2] + key[1:49]))
+    check("hybrid form refused", not is_valid_public_key([6 + (key[96] & 1)] + key[1:97]))
+    check("short key", not is_valid_public_key(key[0:96]))
+    check("der empty", len(sig_from_der([])) == 0)
+    check("der negative", len(sig_from_der([0x30, 6, 2, 1, 0x80, 2, 1, 1])) == 0)
+    check("der padded integer", len(sig_from_der([0x30, 7, 2, 2, 0, 1, 2, 1, 1])) == 0)
+    check("der three integers", len(sig_from_der([0x30, 9, 2, 1, 1, 2, 1, 1, 2, 1, 1])) == 0)
+    check("der trailing byte", len(sig_from_der([0x30, 6, 2, 1, 1, 2, 1, 1, 0])) == 0)
+    check("der long-form length", len(sig_from_der([0x30, 0x81, 6, 2, 1, 1, 2, 1, 1])) == 0)
+    check("der ENUMERATED", len(sig_from_der([0x30, 6, 10, 1, 1, 2, 1, 1])) == 0)
+    check("der minimal", len(sig_from_der([0x30, 6, 2, 1, 1, 2, 1, 1])) == 96)
+    raised = False
+    try:
+        ecdsa_verify_message(key, msg, sig, "sha1")
+    except ValueError:
+        raised = True
+    check("sha1 raises", raised)
+
+def main() -> int:
+    run_file("tests/vectors/nist.tsv")
+    run_file("tests/vectors/wycheproof.tsv")
+    edge_cases()
+    print("passed " + str(PASSED[0]) + " failed " + str(FAILED[0]))
+    if FAILED[0] > 0:
+        return 1
+    return 0
+
+sys.exit(main())

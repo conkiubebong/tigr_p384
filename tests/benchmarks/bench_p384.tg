@@ -1,0 +1,38 @@
+# Time of one ECDSA P-384 verification (first valid SHA-384 NIST vector). Run:
+#   daomai build tests/benchmarks/bench_p384.tg --path . --path ../tigr_rsa --path ../tigr-asn1 --path ../tigr-sha256 --release -o bench.exe
+import fs
+import time
+from p384 import ecdsa_verify_message
+
+def nibble(o: int) -> int:
+    if o <= 57:
+        return o - 48
+    return o - 87
+
+def unhex(s: str) -> list[int]:
+    out: list[int] = []
+    i = 0
+    while i + 1 < len(s):
+        out.append(nibble(ord(s[i])) * 16 + nibble(ord(s[i + 1])))
+        i = i + 2
+    return out
+
+def main() -> None:
+    key: list[int] = []
+    for text in fs.read_text("tests/vectors/nist.tsv").split("\n"):
+        f = text.replace("\r", "").split("\t")
+        if f[0] == "key":
+            key = unhex(f[1])
+        elif f[0] == "raw" and f[1] == "sha384" and f[4] == "1":
+            msg = unhex(f[2])
+            sig = unhex(f[3])
+            good = 0
+            start = time.monotonic()
+            for i in range(50):
+                if ecdsa_verify_message(key, msg, sig, "sha384"):
+                    good = good + 1
+            ms = (time.monotonic() - start) / 50.0 * 1000.0
+            print("p384 verify: " + str(ms) + " ms (" + str(good) + "/50 ok)")
+            break
+
+main()

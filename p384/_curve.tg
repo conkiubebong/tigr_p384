@@ -1,0 +1,168 @@
+# P-384 group arithmetic in projective coordinates with the complete addition
+# formula of Renes, Costello and Batina (2015), algorithm 4 (a = -3). It has no
+# exceptional cases, so it also serves as doubling and accepts the identity.
+# Variable time: verification works on public data only.
+
+from rsa.bignum import BigMont, limbs_from_bytes_be, limbs_to_bytes_be, limbs_cmp, limbs_is_zero
+
+P_HEX: str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"
+N_HEX: str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"
+B_HEX: str = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef"
+GX_HEX: str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"
+GY_HEX: str = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"
+
+def _nibble(o: int) -> int:
+    if o <= 57:
+        return o - 48
+    return o - 87
+
+def _from_hex(h: str) -> list[int]:
+    out: list[int] = []
+    i = 0
+    while i < len(h):
+        out.append(_nibble(ord(h[i])) * 16 + _nibble(ord(h[i + 1])))
+        i = i + 2
+    return out
+
+class P384Point:
+    x: list[int]
+    y: list[int]
+    z: list[int]
+
+    def __init__(self, x: list[int], y: list[int], z: list[int]) -> None:
+        self.x = x
+        self.y = y
+        self.z = z
+
+class P384Curve:
+    fp: BigMont
+    fn: BigMont
+    b: list[int]
+    g: P384Point
+    zero: list[int]
+    p_minus_2: list[int]
+    n_minus_2: list[int]
+
+    def __init__(self) -> None:
+        p = _from_hex(P_HEX)
+        n = _from_hex(N_HEX)
+        self.fp = BigMont(p)
+        self.fn = BigMont(n)
+        p[47] = p[47] - 2       # low bytes of p and n are at least 2
+        n[47] = n[47] - 2
+        self.p_minus_2 = p
+        self.n_minus_2 = n
+        self.zero = [0] * self.fp.k
+        self.b = self._fe(_from_hex(B_HEX))
+        self.g = P384Point(self._fe(_from_hex(GX_HEX)), self._fe(_from_hex(GY_HEX)), self.fp.one)
+
+    def _fe(self, data: list[int]) -> list[int]:
+        return self.fp.to_mont(limbs_from_bytes_be(data, self.fp.k))
+
+    def identity(self) -> P384Point:
+        return P384Point(self.zero, self.fp.one, self.zero)
+
+    def on_curve(self, x: list[int], y: list[int]) -> bool:
+        # y^2 = x^3 - 3x + b, coordinates in Montgomery form
+        f = self.fp
+        x3 = f.mul(f.mul(x, x), x)
+        three_x = f.add(f.add(x, x), x)
+        return limbs_cmp(f.mul(y, y), f.add(f.sub(x3, three_x), self.b)) == 0
+
+    def decode_point(self, data: list[int]) -> list[P384Point]:
+        # [point] for a valid 97-byte uncompressed encoding, else [].
+        out: list[P384Point] = []
+        if len(data) != 97 or data[0] != 4:
+            return out
+        f = self.fp
+        xl = limbs_from_bytes_be(data[1:49], f.k)
+        yl = limbs_from_bytes_be(data[49:97], f.k)
+        if limbs_cmp(xl, f.n) >= 0 or limbs_cmp(yl, f.n) >= 0:
+            return out
+        x = f.to_mont(xl)
+        y = f.to_mont(yl)
+        if self.on_curve(x, y):
+            out.append(P384Point(x, y, f.one))
+        return out
+
+    def add(self, p: P384Point, q: P384Point) -> P384Point:
+        f = self.fp
+        x1 = p.x
+        y1 = p.y
+        z1 = p.z
+        x2 = q.x
+        y2 = q.y
+        z2 = q.z
+        t0 = f.mul(x1, x2)
+        t1 = f.mul(y1, y2)
+        t2 = f.mul(z1, z2)
+        t3 = f.add(x1, y1)
+        t4 = f.add(x2, y2)
+        t3 = f.mul(t3, t4)
+        t4 = f.add(t0, t1)
+        t3 = f.sub(t3, t4)
+        t4 = f.add(y1, z1)
+        x3 = f.add(y2, z2)
+        t4 = f.mul(t4, x3)
+        x3 = f.add(t1, t2)
+        t4 = f.sub(t4, x3)
+        x3 = f.add(x1, z1)
+        y3 = f.add(x2, z2)
+        x3 = f.mul(x3, y3)
+        y3 = f.add(t0, t2)
+        y3 = f.sub(x3, y3)
+        z3 = f.mul(self.b, t2)
+        x3 = f.sub(y3, z3)
+        z3 = f.add(x3, x3)
+        x3 = f.add(x3, z3)
+        z3 = f.sub(t1, x3)
+        x3 = f.add(t1, x3)
+        y3 = f.mul(self.b, y3)
+        t1 = f.add(t2, t2)
+        t2 = f.add(t1, t2)
+        y3 = f.sub(y3, t2)
+        y3 = f.sub(y3, t0)
+        t1 = f.add(y3, y3)
+        y3 = f.add(t1, y3)
+        t1 = f.add(t0, t0)
+        t0 = f.add(t1, t0)
+        t0 = f.sub(t0, t2)
+        t1 = f.mul(t4, y3)
+        t2 = f.mul(t0, y3)
+        y3 = f.mul(x3, z3)
+        y3 = f.add(y3, t2)
+        x3 = f.mul(t3, x3)
+        x3 = f.sub(x3, t1)
+        z3 = f.mul(t4, z3)
+        t1 = f.mul(t3, t0)
+        z3 = f.add(z3, t1)
+        return P384Point(x3, y3, z3)
+
+    def double_scalar_mult(self, u1: list[int], u2: list[int], q: P384Point) -> P384Point:
+        # u1*G + u2*Q for 48-byte big-endian scalars (Shamir's trick).
+        gq = self.add(self.g, q)
+        acc = self.identity()
+        i = 0
+        while i < 48:
+            bit = 7
+            while bit >= 0:
+                acc = self.add(acc, acc)
+                a = (u1[i] >> bit) & 1
+                b = (u2[i] >> bit) & 1
+                if a == 1 and b == 1:
+                    acc = self.add(acc, gq)
+                elif a == 1:
+                    acc = self.add(acc, self.g)
+                elif b == 1:
+                    acc = self.add(acc, q)
+                bit = bit - 1
+            i = i + 1
+        return acc
+
+    def affine_x(self, p: P384Point) -> list[int]:
+        # 48 bytes of the affine x coordinate, or [] for the point at infinity.
+        f = self.fp
+        if limbs_is_zero(p.z):
+            return []
+        zi = f.pow(p.z, self.p_minus_2)
+        return limbs_to_bytes_be(f.from_mont(f.mul(p.x, zi)), 48)

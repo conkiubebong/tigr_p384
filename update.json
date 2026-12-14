@@ -1,0 +1,12 @@
+{
+  "name": "tigr_p384",
+  "description": "NIST P-384 ECDSA signature verification for Tigr. Not audited.",
+  "latest": "",
+  "versions": {},
+  "imports": [
+    "p384"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ]
+}

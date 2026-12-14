@@ -1,0 +1,115 @@
+# NIST P-384 (secp384r1) ECDSA signature VERIFICATION. No signing, no key
+# generation, no ECDH. Not audited.
+#
+#   from p384 import ecdsa_verify, sig_from_der
+#   ok = ecdsa_verify(public, digest, sig_from_der(der_signature))
+#
+# `public` is the 97-byte uncompressed SEC1 point 04 || X || Y (the content of a
+# certificate's subjectPublicKey BIT STRING). `sig` is r || s, 96 bytes. The
+# digest is the hash of the message (SHA-384 or SHA-256 in practice; the
+# leftmost 384 bits are used, as in FIPS 186-5). Values are list[int] of bytes.
+
+from p384._curve import P384Curve
+from rsa.bignum import limbs_from_bytes_be, limbs_to_bytes_be, limbs_cmp, limbs_is_zero
+from asn1 import Asn1Error, parse, children, decode_integer_unsigned, TAG_SEQUENCE, TAG_INTEGER
+from sha2 import new_hasher
+from subtle import ct_eq_bytes
+
+P384_CURVE: P384Curve = P384Curve()
+
+def _is_bytes(data: list[int]) -> bool:
+    for b in data:
+        if b < 0 or b > 255:
+            return False
+    return True
+
+def is_valid_public_key(public: list[int]) -> bool:
+    # Uncompressed form, coordinates below p, point on the curve. The curve has
+    # cofactor 1 and the encoding cannot express the point at infinity.
+    if len(public) != 97 or not _is_bytes(public):
+        return False
+    return len(P384_CURVE.decode_point(public)) == 1
+
+def _scalar_ok(s: list[int]) -> bool:
+    return not limbs_is_zero(s) and limbs_cmp(s, P384_CURVE.fn.n) < 0
+
+def ecdsa_verify(public: list[int], digest: list[int], sig: list[int]) -> bool:
+    # True when sig (r || s, 96 bytes) is a valid signature of `digest`.
+    # Never raises on bad input: it returns False.
+    if len(sig) != 96 or len(public) != 97 or len(digest) == 0:
+        return False
+    if not _is_bytes(sig) or not _is_bytes(public) or not _is_bytes(digest):
+        return False
+    curve = P384_CURVE
+    fn = curve.fn
+    r = limbs_from_bytes_be(sig[0:48], fn.k)
+    s = limbs_from_bytes_be(sig[48:96], fn.k)
+    if not _scalar_ok(r) or not _scalar_ok(s):
+        return False
+    pts = curve.decode_point(public)
+    if len(pts) == 0:
+        return False
+    # e = leftmost 384 bits of the digest; e < 2^384 < 2n, so one subtraction
+    head = digest
+    if len(digest) > 48:
+        head = digest[0:48]
+    e = limbs_from_bytes_be(head, fn.k)
+    if limbs_cmp(e, fn.n) >= 0:
+        e = fn.sub(e, fn.n)
+    # w = s^-1 in Montgomery form; mul(plain, mont) gives a plain product
+    w = fn.pow(fn.to_mont(s), curve.n_minus_2)
+    u1 = limbs_to_bytes_be(fn.mul(e, w), 48)
+    u2 = limbs_to_bytes_be(fn.mul(r, w), 48)
+    sm = curve.double_scalar_mult(u1, u2, pts[0])
+    x = curve.affine_x(sm)
+    if len(x) == 0:
+        return False
+    # x < p < 2n
+    xl = limbs_from_bytes_be(x, fn.k)
+    if limbs_cmp(xl, fn.n) >= 0:
+        xl = fn.sub(xl, fn.n)
+    return ct_eq_bytes(limbs_to_bytes_be(xl, 48), sig[0:48])
+
+def ecdsa_verify_message(public: list[int], message: list[int], sig: list[int], hash_name: str) -> bool:
+    # hash_name is "sha384", "sha256" or "sha512"; anything else raises ValueError.
+    if hash_name != "sha384" and hash_name != "sha256" and hash_name != "sha512":
+        raise ValueError("p384: unsupported hash " + hash_name)
+    h = new_hasher(hash_name)
+    h.update(message)
+    return ecdsa_verify(public, h.digest(), sig)
+
+def sig_from_der(der: list[int]) -> list[int]:
+    # Strict DER SEQUENCE { INTEGER r, INTEGER s } to r || s (96 bytes).
+    # Returns an empty list when malformed, negative or longer than 48 bytes.
+    if len(der) > 104 or not _is_bytes(der):
+        return []
+    out: list[int] = []
+    try:
+        top = parse(der)
+        if top.tag != TAG_SEQUENCE:
+            return []
+        items = children(der, top)
+        if len(items) != 2:
+            return []
+        for item in items:
+            if item.tag != TAG_INTEGER:
+                return []
+            v = decode_integer_unsigned(der, item)
+            if len(v) > 48:
+                return []
+            i = len(v)
+            while i < 48:
+                out.append(0)
+                i = i + 1
+            for b in v:
+                out.append(b)
+    except Asn1Error as err:
+        return []
+    return out
+
+def ecdsa_verify_der(public: list[int], digest: list[int], der: list[int]) -> bool:
+    # ecdsa_verify for a DER signature, as carried by TLS and X.509.
+    sig = sig_from_der(der)
+    if len(sig) != 96:
+        return False
+    return ecdsa_verify(public, digest, sig)
