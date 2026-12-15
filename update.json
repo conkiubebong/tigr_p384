@@ -1,6 +1,10 @@
 {
   "name": "tigr_p384",
   "description": "NIST P-384 ECDSA signature verification for Tigr. Not audited.",
+  "summary": "NIST P-384 (secp384r1) ECDSA signature verification only, with SHA-384 or SHA-256 digests; unaudited and not yet released.",
+  "domain": "crypto",
+  "use_when": "Use it to verify P-384 ECDSA signatures; it cannot sign, generate keys or do ECDH (use tigr_p256 for P-256).",
+  "keywords": ["p384", "secp384r1", "ecdsa", "verify", "signature", "sha-384", "elliptic curve"],
   "latest": "v0.1.0",
   "versions": {
     "v0.1.0": {
