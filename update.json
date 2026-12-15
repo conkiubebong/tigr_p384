@@ -1,8 +1,19 @@
 {
   "name": "tigr_p384",
   "description": "NIST P-384 ECDSA signature verification for Tigr. Not audited.",
-  "latest": "",
-  "versions": {},
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr_p384/releases/download/v0.1.0/tigr_p384-v0.1.0.zip",
+      "sha256": "d8866aa7b4e4f55bead2ba7e7649bea0c02dcfdd726022dc6f43af8bc479c461",
+      "date": "2026-12-15",
+      "dependencies": {
+        "tigr_asn1": "v0.2.0",
+        "tigr_rsa": "v0.1.0",
+        "tigr_sha256": "v0.4.0"
+      }
+    }
+  },
   "imports": [
     "p384"
   ],
